@@ -1,6 +1,6 @@
 # TraceRoot — AI Log Insight and Root Cause Analysis Assistant
 
-**TraceRoot** is an automated backend log analysis and Root Cause Analysis (RCA) service built with **Spring Boot**, **Spring AI (Ollama Cloud)**, the **ELK Stack (Filebeat, Logstash, Elasticsearch, Kibana)**, **Prometheus**, and **Grafana**.
+**TraceRoot** is an automated backend log analysis and Root Cause Analysis (RCA) service built with **Spring Boot**, **Spring AI (Google Gemini)**, the **ELK Stack (Filebeat, Logstash, Elasticsearch, Kibana)**, **Prometheus**, and **Grafana**.
 
 It continuously monitors application logs and live system metrics to automatically detect root causes, identify affected components, and recommend concrete remediation steps whenever critical incidents (`WARN` / `ERROR`) occur.
 
@@ -34,7 +34,7 @@ flowchart LR
     end
 
     subgraph AI["AI Engine"]
-        OL["Ollama Cloud LLM\n(gpt-oss:120b)"]
+        GM["Google Gemini AI\n(gemini-3.5-flash-lite)"]
     end
 
     TR -->|Writes JSON logs| LF
@@ -47,16 +47,16 @@ flowchart LR
     PROM -->|Scrapes metrics| TR
     PROM --> GF
     ES <-->|Queries logs & stores RCA| TR
-    TR <-->|Prompts with logs + metrics| OL
+    TR <-->|Prompts with logs + metrics| GM
     ES --> GF
     GF -->|POST /api/root-analyze/trigger-time-frame| TR
 ```
 
 1. **Flow 1 — Log Generation**: When `TraceRoot` runs, Logback (`logback-spring.xml`) outputs structured Logstash-JSON logs to `${LOG_FILE_PATH}/traceroot-logger.log` and rotates daily/size-based archives (`traceroot-logger.YYYY-MM-DD.i.log`).
 2. **Flow 2 — ELK Ingestion**: **Filebeat** tails the `.log` files and forwards events to **Logstash**, which parses the JSON payload, assigns a `severity_score` (`ERROR = 3`, `WARN = 2`, `INFO = 1`), and indexes documents into **Elasticsearch** (`traceroot-log-rca-assistant-*`) for **Kibana** visualization.
-3. **Flow 3 — System Metrics Collection**: **Prometheus** scrapes host metrics (CPU usage, available RAM, network throughput, disk read/write latency) and Spring Boot Actuator metrics, which are visualized in **Grafana**.
+3. **Flow 3 — System Metrics Collection**: **Prometheus** scrapes system/host metrics (CPU usage, available RAM, network throughput, disk read/write latency) and makes them available to both **Grafana** and TraceRoot's `MetricService`.
 4. **Flow 4 — Automated and On-Demand AI Root Cause Analysis**:
-   - **Scheduled Monitor**: Every 60 seconds, `LogMonitorService` compares new critical logs in Elasticsearch against the last checkpoint stored in the local H2 database (`RootAnalyzeLastCheckpoint`). When `>= 5` new critical logs are found, it collects live Prometheus metrics via `MetricService`, sends the combined prompt to **Ollama Cloud** (`OllamaService`), and saves the structured `RootAnalyzeOutput` into Elasticsearch (`traceroot-log-rca-result-YYYY-MM-DD`).
+   - **Scheduled Monitor**: Every 60 seconds, `LogMonitorService` compares new critical logs (`severity_score >= 2`, i.e., `WARN` / `ERROR`) in Elasticsearch against the last checkpoint stored in the local H2 database (`RootAnalyzeLastCheckpoint`). When `>= 5` new critical logs are found, it collects live Prometheus metrics via `MetricService`, sends the combined prompt to **Google Gemini AI** (`GeminiService` via Spring AI `ChatClient`), and saves the structured `RootAnalyzeOutput` into Elasticsearch (`traceroot-log-rca-result-YYYY-MM-DD`).
    - **On-Demand Time-Frame Trigger**: Grafana (or any REST client) can trigger an analysis for a specific time window via `POST /api/root-analyze/trigger-time-frame` (`RootAnalyzeController`), which writes results to `traceroot-log-rca-time-frame-YYYY-MM-DD`.
 
 ---
@@ -65,8 +65,8 @@ flowchart LR
 
 | Component | Technology / Version | Default Port |
 | :--- | :--- | :--- |
-| **Backend Service** | Java 21, Spring Boot 3.5.9, Spring AI 1.1.2 | `9091` |
-| **AI Model** | Ollama Cloud (`gpt-oss:120b`) | HTTPS (`ollama.com`) |
+| **Backend Service** | Java 21, Spring Boot 3.5.9, Spring AI 1.1.2 (Google GenAI) | `9091` |
+| **AI Model** | Google Gemini AI (`gemini-3.5-flash-lite`) | HTTPS (Google GenAI API) |
 | **Checkpoint DB** | H2 Database (File-based) | Local File (`last-log-checkpoint.mv.db`) |
 | **Elasticsearch** | `8.15.0` | `9200` |
 | **Logstash** | `8.15.0` | `5044` (Beats) |
@@ -79,13 +79,13 @@ flowchart LR
 
 ## 1. Creating the `.env` File
 
-On startup, `TraceRoot.java` loads environment variables from a `.env` file in the project root using `dotenv-java` and registers them as JVM system properties for `application.properties` and `logback-spring.xml`.
+On startup, `TraceRoot.java` loads environment variables from a `.env` file in the project root using `dotenv-java` and registers them as JVM system properties for `application.properties` and `logback-spring.xml`. Because `.env` is ignored by Git, you need to create it locally.
 
 Create a `.env` file in the `TraceRoot/` directory (next to `pom.xml`):
 
 ```dotenv
-## Ollama Cloud API Key
-OLLAMA_API_KEY=your_ollama_cloud_api_key_here
+## Gemini AI API Key
+GEMINI_API_KEY=your_gemini_api_key_here
 
 ## Change with your H2 file path (stores the last RCA log checkpoint)
 DATASOURCE_URL=jdbc:h2:file:/absolute/path/to/TraceRoot/last-log-checkpoint
@@ -95,7 +95,7 @@ LOG_FILE_PATH=/absolute/path/to/TraceRoot
 ```
 
 ### Variable Reference
-- **`OLLAMA_API_KEY`**: Bearer token for authenticating with `https://ollama.com/api/chat` (`gpt-oss:120b`).
+- **`GEMINI_API_KEY`**: API key for authenticating with Google Gemini AI (`gemini-3.5-flash-lite`), mapped to `spring.ai.google.genai.api-key` in `application.properties` (configured with `application/json` response output).
 - **`DATASOURCE_URL`**: File-based H2 database URL used by `RootAnalyzeLastCheckpointRepository` to persist the `lastCheckedAt` and `lastRcaTriggeredAt` timestamps across restarts.
 - **`LOG_FILE_PATH`**: Absolute directory path (without a trailing `/`) where `traceroot-logger.log` is written by Logback and read by `LogReaderService`.
   - **macOS / Linux example**: `/Users/username/Documents/TraceRoot`
@@ -128,7 +128,7 @@ Both `logback-spring.xml` and `LogReaderService` use `LOG_FILE_PATH` from your `
 If you start the application without an existing log file, Logback automatically creates `${LOG_FILE_PATH}/traceroot-logger.log`. You can then inject test `ERROR` or `WARN` logs using `RootTestingController`:
 
 ```bash
-# Run 5 times to cross the >= 5 critical log threshold for automatic scheduled RCA
+# Run 5 times to cross the >= 5 critical log (WARN/ERROR) threshold for automatic scheduled RCA
 curl "http://localhost:9091/api/testing/generate-dummy-log?level=ERROR&message=Database+connection+timeout"
 ```
 
@@ -136,17 +136,17 @@ curl "http://localhost:9091/api/testing/generate-dummy-log?level=ERROR&message=D
 
 ## 3. Docker Compose Setup (ELK, Prometheus, Grafana)
 
-Create a `docker-traceroot/` directory to hold the container orchestration and configuration files:
+All observability configuration files are already included in `TraceRoot/observability/`. Because `docker-compose.yml` mounts your OS-specific host `LOG_FILE_PATH`, it is ignored by Git and should be created in the `TraceRoot/` root directory:
 
 ```text
-docker-traceroot/
-├── docker-compose.yml
-└── pipelines/
-    ├── filebeat.yml
-    ├── logstash.conf
+TraceRoot/
+├── docker-compose.yml        # Create locally using the template below (gitignored)
+└── observability/            # Included in the repository
     ├── elasticsearch.yml
-    ├── prometheus.yml
-    └── logstash.conf
+    ├── filebeat.yml
+    ├── kibana.yml
+    ├── logstash.conf
+    └── prometheus.yml
 ```
 
 ### 3.1 `docker-compose.yml`
@@ -155,83 +155,87 @@ docker-traceroot/
 services:
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
-    container_name: traceroot-elasticsearch
+    container_name: elasticsearch
     environment:
-      - "ES_JAVA_OPTS=-Xms512m -Xms512m" # Limits RAM usage to 512MB
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m" # Limits RAM usage to 512MB
     volumes:
-      - ./pipelines/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml:ro # Path folder used in mac (1st path)
+      - ./observability/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml:ro
       - esdata:/usr/share/elasticsearch/data
     ports:
       - "9200:9200"
     networks:
-      - traceroot-elk
-
-  logstash:
-    image: docker.elastic.co/logstash/logstash:8.15.0
-    container_name: traceroot-logstash
-    environment:
-      - "LS_JAVA_OPTS=-Xms256m -Xms256m" # Limits RAM usage to 256MB
-    volumes:
-      - ./logstash/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro # Path folder used in mac (1st path)
-    ports:
-      - "5044:5044"
-    depends_on:
-      - elasticsearch
-    networks:
-      - traceroot-elk
-
-  filebeat:
-    image: docker.elastic.co/beats/filebeat:8.15.0
-    container_name: traceroot-filebeat
-    user: root
-    command: ["--strict.perms=false", "-e"]
-    volumes:
-      - ./filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro # Path folder in mac (1st path)
-      # Replace /absolute/path/to/TraceRoot with your LOG_FILE_PATH from .env
-      - /absolute/path/to/TraceRoot:/logs:ro
-    depends_on:
-      - logstash
-    networks:
-      - traceroot-elk
+      - elk
 
   kibana:
     image: docker.elastic.co/kibana/kibana:8.15.0
-    container_name: traceroot-kibana
+    container_name: kibana
     volumes:
-      - ./pipelines/kibana.yml:/usr/share/kibana/config/kibana.yml:ro
+      - ./observability/kibana.yml:/usr/share/kibana/config/kibana.yml:ro
     ports:
       - "5601:5601"
     depends_on:
       - elasticsearch
     networks:
-      - traceroot-elk
+      - elk
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.15.0
+    container_name: logstash
+    environment:
+      - "LS_JAVA_OPTS=-Xms256m -Xmx256m"
+    volumes:
+      - ./observability/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+    ports:
+      - "5044:5044"
+    depends_on:
+      - elasticsearch
+    networks:
+      - elk
+
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.15.0
+    container_name: filebeat
+    user: root # Required so Filebeat has permission to read mounted log files
+    command: ["--strict.perms=false", "-e"]
+    volumes:
+      - ./observability/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      # Replace /absolute/path/to/TraceRoot with your LOG_FILE_PATH from .env
+      - /absolute/path/to/TraceRoot:/logs:ro
+    depends_on:
+      - logstash
+    networks:
+      - elk
 
   prometheus:
     image: prom/prometheus:latest
-    container_name: traceroot-prometheus
+    container_name: prometheus
     ports:
       - "9090:9090"
     volumes:
-      - ./pipelines/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus_data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
     restart: unless-stopped
+    networks:
+      - elk
 
   grafana:
     image: grafana/grafana:latest
-    container_name: traceroot-grafana
+    container_name: grafana
     ports:
       - "3000:3000"
-    depends_on:
-      - prometheus
-      - elasticsearch
     environment:
       - GF_SECURITY_ADMIN_USER=admin
       - GF_SECURITY_ADMIN_PASSWORD=admin
     volumes:
       - grafana_data:/var/lib/grafana
-    networks: unless-stopped
+    depends_on:
+      - prometheus
+      - elasticsearch
+    restart: unless-stopped
+    networks:
+      - elk
 
 volumes:
   esdata:
@@ -239,18 +243,18 @@ volumes:
   grafana_data:
 
 networks:
-  traceroot-elk:
+  elk:
     driver: bridge
 ```
 
-### 3.2 `pipelines/filebeat.yml`
+### 3.2 `observability/filebeat.yml`
 
-Mounts your host `LOG_FILE_PATH` and ships `traceroot-logger.log` events to Logstash:
+Mounts your host `LOG_FILE_PATH` (mapped to `/logs` in the container) and ships `traceroot-logger.log` events to Logstash:
 
 ```yaml
 filebeat.inputs:
   - type: filestream
-    id: traceroot-logs-id
+    id: my-filestream-id
     enabled: true
     paths:
       - /logs/traceroot-logger.log
@@ -259,9 +263,9 @@ output.logstash:
   hosts: ["logstash:5044"]
 ```
 
-### 3.3 `pipelines/logstash.conf`
+### 3.3 `observability/logstash.conf`
 
-`LogQueryService` searches the `traceroot-log-rca-assistant-*` index and filters by `severity_score` (`1` = `INFO`, `2` = `WARN`, `3` = `ERROR`). Configure Logstash to parse the JSON log line and compute `severity_score`:
+`LogQueryService` searches the `traceroot-log-rca-assistant-*` index and filters by `severity_score` (`1` = `INFO`, `2` = `WARN`, `3` = `ERROR`). This Logstash pipeline parses the JSON log line, computes `severity_score`, and strips unused Beats metadata fields:
 
 ```ruby
 input {
@@ -304,17 +308,20 @@ filter {
 }
 
 output {
+  stdout {
+    codec => rubydebug
+  }
+
   elasticsearch {
     hosts => ["http://elasticsearch:9200"]
     index => "traceroot-log-rca-assistant-%{+YYYY.MM.dd}"
   }
-  stdout { codec => rubydebug }
 }
 ```
 
-### 3.4 `pipelines/elasticsearch.yml`
+### 3.4 `observability/elasticsearch.yml`
 
-Configures ElasticSearch to distributed search, storage, and analytics engine.
+Configures Elasticsearch as a single-node search and storage engine with security disabled for local development:
 
 ```yaml
 cluster.name: "docker-cluster"
@@ -323,9 +330,9 @@ discovery.type: single-node
 xpack.security.enabled: false
 ```
 
-### 3.5 `pipelines/kibana.yml`
+### 3.5 `observability/kibana.yml`
 
-Configures Kibana to provide visualization and management user interface layer.
+Configures Kibana to connect to Elasticsearch and expose the log visualization UI:
 
 ```yaml
 server.name: kibana
@@ -333,24 +340,26 @@ server.host: "0.0.0.0"
 elasticsearch.hosts: ["http://elasticsearch:9200"]
 ```
 
-### 3.6 `pipelines/prometheus.yml`
+### 3.6 `observability/prometheus.yml`
 
-Configures Prometheus to scrape the Spring Boot `/actuator/prometheus` endpoint and your host OS exporter:
+Default Prometheus scrape configuration included in the repository (you can add additional scrape jobs for Spring Boot `/actuator/prometheus` or a host Node/Windows Exporter as needed):
 
 ```yaml
 global:
   scrape_interval: 15s
 
 scrape_configs:
-  - job_name: "prometheus"
+  - job_name: 'prometheus'
     static_configs:
-      - targets: ["localhost:9090"]
+      - targets: ['localhost:9090']
 ```
 
 ### 3.7 Starting the Docker Stack
 
+From the `TraceRoot` project directory:
+
 ```bash
-cd docker
+cd TraceRoot
 docker compose up -d
 ```
 
@@ -360,7 +369,7 @@ Once running, access the services at:
 - **Prometheus**: `http://localhost:9090`
 - **Grafana**: `http://localhost:3000` (Default credentials: `admin` / `admin`)
   - Add **Prometheus** data source: `http://prometheus:9090`
-  - Add **Elasticsearch** data sources for indices:
+  - Add **Elasticsearch** data source (`http://elasticsearch:9200`) for indices:
     - `traceroot-log-rca-assistant-*` (Raw and enriched application logs)
     - `traceroot-log-rca-result-*` (Scheduled Root Cause Analysis outputs)
     - `traceroot-log-rca-time-frame-*` (Time-frame triggered Root Cause Analysis outputs)
@@ -376,7 +385,7 @@ cd TraceRoot
 ./mvnw spring-boot:run
 ```
 
-The backend server will start on **`http://localhost:9091`**.
+The backend server will start on **`http://localhost:9091`** (with CORS enabled for Grafana at `http://localhost:3000`).
 
 ---
 
@@ -385,19 +394,19 @@ The backend server will start on **`http://localhost:9091`**.
 ### Root Analyze Controller (`/api/root-analyze`)
 | Method | Endpoint | Query Params | Description |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/root-analyze/trigger-time-frame` | `from` (epoch ms), `to` (epoch ms) | Fetches critical logs (`severity_score >= 2`) between `from` and `to`, queries Prometheus metrics, runs Ollama RCA, and indexes the result into `traceroot-log-rca-time-frame-YYYY-MM-DD`. |
+| `POST` | `/api/root-analyze/trigger-time-frame` | `from` (epoch ms), `to` (epoch ms) | Fetches critical logs (`severity_score >= 2`) between `from` and `to`, queries Prometheus metrics, runs Gemini AI RCA, and indexes the result into `traceroot-log-rca-time-frame-YYYY-MM-DD`. |
 
 ### Testing Controller (`/api/testing`)
 | Method | Endpoint | Query Params | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/testing/generate-dummy-log` | `level` (`INFO`/`WARN`/`ERROR`), `message` | Writes a test log entry (with stack trace on `ERROR`) to `traceroot-logger.log`. |
 | `GET` | `/api/testing/read-local-logs` | `durationOption` (default: `6 hours`) | Reads `WARN`/`ERROR` logs directly from local `traceroot-logger*.log` files in `LOG_FILE_PATH`. |
-| `GET` | `/api/testing/generate-rca-with-local-logs` | `durationOption` (default: `6 hours`) | Generates AI RCA directly from local `.log` files + live Prometheus metrics. |
+| `GET` | `/api/testing/generate-rca-with-local-logs` | `durationOption` (default: `6 hours`) | Generates Gemini AI RCA directly from local `.log` files + live Prometheus metrics. |
 | `GET` | `/api/testing/all-critical-log` | *(none)* | Returns all logs with `severity_score >= 1` from Elasticsearch (`traceroot-log-rca-assistant-*`). |
 | `GET` | `/api/testing/get-root-analyze-output` | *(none)* | Retrieves all stored AI RCA results from `traceroot-log-rca-result-*`. |
-| `GET` | `/api/testing/generate-root-analyze-output` | *(none)* | Generates AI RCA from Elasticsearch critical logs (`severity_score >= 2`) + live Prometheus metrics. |
-| `GET` | `/api/testing/generate-root-analyze-with-info` | *(none)* | Generates AI RCA including `INFO` logs (`severity_score >= 1`) + live Prometheus metrics. |
-| `GET` | `/api/testing/generate-root-analyze-with-max-metrics` | *(none)* | Simulates high resource stress (`99%` CPU, `0.2 GB` free RAM, `100ms` disk latency) and generates AI RCA. |
+| `GET` | `/api/testing/generate-root-analyze-output` | *(none)* | Generates Gemini AI RCA from Elasticsearch critical logs (`severity_score >= 2`) + live Prometheus metrics. |
+| `GET` | `/api/testing/generate-root-analyze-with-info` | *(none)* | Generates Gemini AI RCA including `INFO` logs (`severity_score >= 1`) + live Prometheus metrics. |
+| `GET` | `/api/testing/generate-root-analyze-with-max-metrics` | *(none)* | Simulates high resource stress (`99%` CPU, `0.2 GB` free RAM, `100ms` disk latency) and generates Gemini AI RCA. |
 | `GET` | `/api/testing/count-critical-log` | `lastTriggered` (ISO-8601), `minScore` | Counts critical logs in Elasticsearch since `lastTriggered`. |
 | `GET` | `/api/testing/get-new-log` | `lastTriggered` (ISO-8601), `minScore` | Fetches critical logs in Elasticsearch since `lastTriggered`. |
 | `GET` | `/api/testing/get-metrics` | *(none)* | Returns current system metrics parsed from Prometheus (`SystemMetric`). |
