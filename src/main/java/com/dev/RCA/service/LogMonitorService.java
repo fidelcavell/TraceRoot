@@ -44,7 +44,7 @@ public class LogMonitorService {
         }
 
         Instant storedLastRcaTriggered = storedRootAnalyzeLastCheckpoint.getLastRcaTriggeredAt();
-        long count = logQueryService.countNewCriticalLogs(storedLastRcaTriggered, 1);
+        long count = logQueryService.countNewCriticalLogs(storedLastRcaTriggered, 2);
         storedRootAnalyzeLastCheckpoint.setLastCheckedAt(currentTime.toInstant());
 
         System.out.println("SCHEDULED PART HERE!");
@@ -60,7 +60,7 @@ public class LogMonitorService {
             systemMetrics.setDiskReadLatencyInMs(metricService.getDiskReadLatencyMetrics());
             systemMetrics.setDiskWriteLatencyInMs(metricService.getDiskWriteLatencyMetrics());
 
-            List<Map<String, Object>> selectedLogs = logQueryService.getNewCriticalLogs(storedLastRcaTriggered, 1);
+            List<Map<String, Object>> selectedLogs = logQueryService.getNewCriticalLogs(storedLastRcaTriggered, 2);
 
             // Generate List of Root Analyze outputs.
             RootAnalyzeOutput rcaResults = rootAnalyzeService.generateRootAnalyze(selectedLogs, systemMetrics);

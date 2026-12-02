@@ -6,8 +6,6 @@ import com.dev.RCA.model.RootAnalyzeItem;
 import com.dev.RCA.model.RootAnalyzeOutput;
 import com.dev.RCA.model.SystemMetric;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -21,17 +19,17 @@ import java.util.UUID;
 public class RootAnalyzeService {
 
     @Autowired
-    private OllamaService ollamaService;
+    private GeminiService geminiService;
 
     @Autowired
     private ElasticsearchClient elasticsearchClient;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    // To generate Root Analyze based on given logs from ollama AI model.
+    // To generate Root Analyze based on given logs from Gemini AI model.
     public RootAnalyzeOutput generateRootAnalyze(List<Map<String, Object>> logs, SystemMetric metric) throws Exception {
         String prompt = buildPromptContext(logs, metric);
-        return ollamaService.analyzeLogs(prompt);
+        return geminiService.analyzeLogs(prompt);
     }
 
     public RootAnalyzeOutput generateRootAnalyzeWithTimestamp(RootAnalyzeOutput rootAnalyzeOutput) {
