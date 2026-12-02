@@ -1,0 +1,9 @@
+filebeat.inputs:
+  - type: filestream
+    id: my-filestream-id
+    enabled: true
+    paths:
+      - /logs/traceroot-logger.log
+
+output.logstash:
+  hosts: ["logstash:5044"]

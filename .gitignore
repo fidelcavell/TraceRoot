@@ -36,3 +36,4 @@ build/
 ### Others ###
 .DS_Store
 .env
+docker-compose.yml
