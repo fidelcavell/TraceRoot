@@ -199,7 +199,7 @@ public class RootAnalyzeService {
                     .append("message: ").append(log.get("message")).append("\n\n");
             i++;
         }
-        promptContext.append("SYSTEM METRIC DETAIL DATA (GLOBAL CONTEXT, DO NOT USE TO MERGE LOGS):\n").append(metric);
+        promptContext.append("SYSTEM METRIC DETAIL DATA (GLOBAL CONTEXT - HOST + JVM METRICS; null MEANS UNAVAILABLE FROM PROMETHEUS, DO NOT TREAT null AS 0; DO NOT USE TO MERGE LOGS):\n").append(metric);
 
         return promptContext.toString();
     }

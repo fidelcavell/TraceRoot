@@ -1,22 +1,41 @@
 package com.dev.RCA.helper;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
+import java.time.Instant;
+
 @Service
 public class PrometheusClient {
 
-    @Autowired
-    private WebClient prometheusClient;
+    private final WebClient prometheusWebClient;
+
+    public PrometheusClient(WebClient prometheusWebClient) {
+        this.prometheusWebClient = prometheusWebClient;
+    }
 
     public Mono<String> instantQuery(String promQl) {
-        return prometheusClient.get()
+        return instantQuery(promQl, null);
+    }
+
+    public Mono<String> instantQuery(String promQl, Instant evaluationTime) {
+        if (evaluationTime != null) {
+            return prometheusWebClient.get()
+                    .uri(uriBuilder -> uriBuilder
+                            .path("/query")
+                            .queryParam("query", "{promQl}")
+                            .queryParam("time", "{time}")
+                            .build(promQl, evaluationTime.getEpochSecond()))
+                    .retrieve()
+                    .bodyToMono(String.class);
+        }
+
+        return prometheusWebClient.get()
                 .uri(uriBuilder -> uriBuilder
                         .path("/query")
-                        .queryParam("query", promQl)
-                        .build())
+                        .queryParam("query", "{promQl}")
+                        .build(promQl))
                 .retrieve()
                 .bodyToMono(String.class);
     }

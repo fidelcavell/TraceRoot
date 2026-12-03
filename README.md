@@ -28,7 +28,7 @@ flowchart LR
     end
 
     subgraph Monitoring["Metrics & Visualization"]
-        EXP["Node / Windows Exporter"]
+        EXP["Node Exporter (:9100)"]
         PROM[("Prometheus (:9090)")]
         GF["Grafana (:3000)"]
     end
@@ -43,8 +43,9 @@ flowchart LR
     FB --> LS
     LS -->|Indexes + severity_score| ES
     ES --> KB
-    EXP --> PROM
-    PROM -->|Scrapes metrics| TR
+    EXP -->|Host metrics| PROM
+    TR -->|Exposes /actuator/prometheus| PROM
+    PROM -->|PromQL metrics context| TR
     PROM --> GF
     ES <-->|Queries logs & stores RCA| TR
     TR <-->|Prompts with logs + metrics| GM
@@ -54,10 +55,13 @@ flowchart LR
 
 1. **Flow 1 — Log Generation**: When `TraceRoot` runs, Logback (`logback-spring.xml`) outputs structured Logstash-JSON logs to `${LOG_FILE_PATH}/traceroot-logger.log` and rotates daily/size-based archives (`traceroot-logger.YYYY-MM-DD.i.log`).
 2. **Flow 2 — ELK Ingestion**: **Filebeat** tails the `.log` files and forwards events to **Logstash**, which parses the JSON payload, assigns a `severity_score` (`ERROR = 3`, `WARN = 2`, `INFO = 1`), and indexes documents into **Elasticsearch** (`traceroot-log-rca-assistant-*`) for **Kibana** visualization.
-3. **Flow 3 — System Metrics Collection**: **Prometheus** scrapes system/host metrics (CPU usage, available RAM, network throughput, disk read/write latency) and makes them available to both **Grafana** and TraceRoot's `MetricService`.
+3. **Flow 3 — System & Application Metrics Collection**: **Prometheus** scrapes two layers of telemetry:
+   - **Host / Infrastructure metrics** from **Node Exporter** (`node-exporter:9100` — CPU usage, available RAM, network throughput, disk read/write latency).
+   - **Application / JVM metrics** from Spring Boot Actuator (`host.docker.internal:9091/actuator/prometheus` — process CPU, JVM heap usage, live threads, HTTP 5xx rate).
+   - Both layers are visualized in **Grafana** (auto-provisioned) and queried via PromQL by TraceRoot's `MetricService`.
 4. **Flow 4 — Automated and On-Demand AI Root Cause Analysis**:
-   - **Scheduled Monitor**: Every 60 seconds, `LogMonitorService` compares new critical logs (`severity_score >= 2`, i.e., `WARN` / `ERROR`) in Elasticsearch against the last checkpoint stored in the local H2 database (`RootAnalyzeLastCheckpoint`). When `>= 5` new critical logs are found, it collects live Prometheus metrics via `MetricService`, sends the combined prompt to **Google Gemini AI** (`GeminiService` via Spring AI `ChatClient`), and saves the structured `RootAnalyzeOutput` into Elasticsearch (`traceroot-log-rca-result-YYYY-MM-DD`).
-   - **On-Demand Time-Frame Trigger**: Grafana (or any REST client) can trigger an analysis for a specific time window via `POST /api/root-analyze/trigger-time-frame` (`RootAnalyzeController`), which writes results to `traceroot-log-rca-time-frame-YYYY-MM-DD`.
+   - **Scheduled Monitor**: Every 60 seconds, `LogMonitorService` compares new critical logs (`severity_score >= 2`, i.e., `WARN` / `ERROR`) in Elasticsearch against the last checkpoint stored in the local H2 database (`RootAnalyzeLastCheckpoint`). When `>= 5` new critical logs are found, it collects live Prometheus metrics (host + JVM) via `MetricService`, sends the combined prompt to **Google Gemini AI** (`GeminiService` via Spring AI `ChatClient`), and saves the structured `RootAnalyzeOutput` into Elasticsearch (`traceroot-log-rca-result-YYYY-MM-DD`).
+   - **On-Demand Time-Frame Trigger**: Grafana (or any REST client) can trigger an analysis for a specific time window via `POST /api/root-analyze/trigger-time-frame` (`RootAnalyzeController`), which fetches historical logs and historical Prometheus metrics for `[from, to]` and writes results to `traceroot-log-rca-time-frame-YYYY-MM-DD`.
 
 ---
 
@@ -72,6 +76,7 @@ flowchart LR
 | **Logstash** | `8.15.0` | `5044` (Beats) |
 | **Kibana** | `8.15.0` | `5601` |
 | **Filebeat** | `8.15.0` | Container Agent |
+| **Node Exporter** | `prom/node-exporter:latest` | `9100` |
 | **Prometheus** | `latest` | `9090` |
 | **Grafana** | `latest` | `3000` |
 
@@ -146,7 +151,15 @@ TraceRoot/
     ├── filebeat.yml
     ├── kibana.yml
     ├── logstash.conf
-    └── prometheus.yml
+    ├── prometheus.yml
+    └── grafana/
+        ├── dashboards/
+        │   └── traceroot-overview.json
+        └── provisioning/
+            ├── dashboards/
+            │   └── dashboards.yml
+            └── datasources/
+                └── datasources.yml
 ```
 
 ### 3.1 `docker-compose.yml`
@@ -206,16 +219,29 @@ services:
     networks:
       - elk
 
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: node-exporter
+    ports:
+      - "9100:9100"
+    restart: unless-stopped
+    networks:
+      - elk
+
   prometheus:
     image: prom/prometheus:latest
     container_name: prometheus
     ports:
       - "9090:9090"
     volumes:
-      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - node-exporter
     restart: unless-stopped
     networks:
       - elk
@@ -230,6 +256,9 @@ services:
       - GF_SECURITY_ADMIN_PASSWORD=admin
     volumes:
       - grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
       - elasticsearch
@@ -342,16 +371,26 @@ elasticsearch.hosts: ["http://elasticsearch:9200"]
 
 ### 3.6 `observability/prometheus.yml`
 
-Default Prometheus scrape configuration included in the repository (you can add additional scrape jobs for Spring Boot `/actuator/prometheus` or a host Node/Windows Exporter as needed):
+Prometheus scrapes **Node Exporter** (host CPU, memory, network, disk latency) and **Spring Boot Actuator** (`/actuator/prometheus` for JVM heap, process CPU, threads, and HTTP 5xx rates), plus self-health monitoring:
 
 ```yaml
 global:
   scrape_interval: 15s
+  evaluation_interval: 15s
 
 scrape_configs:
   - job_name: 'prometheus'
     static_configs:
       - targets: ['localhost:9090']
+
+  - job_name: 'node-exporter'
+    static_configs:
+      - targets: ['node-exporter:9100']
+
+  - job_name: 'spring-boot'
+    metrics_path: '/actuator/prometheus'
+    static_configs:
+      - targets: ['host.docker.internal:9091']
 ```
 
 ### 3.7 Starting the Docker Stack
@@ -366,13 +405,14 @@ docker compose up -d
 Once running, access the services at:
 - **Elasticsearch**: `http://localhost:9200`
 - **Kibana**: `http://localhost:5601`
-- **Prometheus**: `http://localhost:9090`
+- **Node Exporter**: `http://localhost:9100/metrics`
+- **Prometheus**: `http://localhost:9090` (check **Status -> Targets** to confirm `node-exporter` and `spring-boot` are `UP`)
 - **Grafana**: `http://localhost:3000` (Default credentials: `admin` / `admin`)
-  - Add **Prometheus** data source: `http://prometheus:9090`
-  - Add **Elasticsearch** data source (`http://elasticsearch:9200`) for indices:
-    - `traceroot-log-rca-assistant-*` (Raw and enriched application logs)
-    - `traceroot-log-rca-result-*` (Scheduled Root Cause Analysis outputs)
-    - `traceroot-log-rca-time-frame-*` (Time-frame triggered Root Cause Analysis outputs)
+  - Datasources and the **TraceRoot — System, JVM & RCA Overview** dashboard are auto-provisioned from `observability/grafana/`:
+    - **Prometheus** (`http://prometheus:9090`)
+    - **Elasticsearch - App Logs** (`traceroot-log-rca-assistant-*`)
+    - **Elasticsearch - Scheduled RCA** (`traceroot-log-rca-result-*`)
+    - **Elasticsearch - Time-Frame RCA** (`traceroot-log-rca-time-frame-*`)
 
 ---
 
@@ -385,7 +425,7 @@ cd TraceRoot
 ./mvnw spring-boot:run
 ```
 
-The backend server will start on **`http://localhost:9091`** (with CORS enabled for Grafana at `http://localhost:3000`).
+The backend server will start on **`http://localhost:9091`** (with CORS enabled for Grafana at `http://localhost:3000` and Prometheus metrics exposed at `http://localhost:9091/actuator/prometheus`).
 
 ---
 
@@ -409,6 +449,6 @@ The backend server will start on **`http://localhost:9091`** (with CORS enabled 
 | `GET` | `/api/testing/generate-root-analyze-with-max-metrics` | *(none)* | Simulates high resource stress (`99%` CPU, `0.2 GB` free RAM, `100ms` disk latency) and generates Gemini AI RCA. |
 | `GET` | `/api/testing/count-critical-log` | `lastTriggered` (ISO-8601), `minScore` | Counts critical logs in Elasticsearch since `lastTriggered`. |
 | `GET` | `/api/testing/get-new-log` | `lastTriggered` (ISO-8601), `minScore` | Fetches critical logs in Elasticsearch since `lastTriggered`. |
-| `GET` | `/api/testing/get-metrics` | *(none)* | Returns current system metrics parsed from Prometheus (`SystemMetric`). |
+| `GET` | `/api/testing/get-metrics` | `from` (optional epoch ms), `to` (optional epoch ms) | Returns host (`node-exporter`) + JVM (`spring-boot`) metrics parsed from Prometheus (`SystemMetric`), live or for `[from, to]`. |
 | `GET` | `/api/testing/instant-metrics` | `promQl` | Executes a raw PromQL instant query against Prometheus. |
 | `GET` | `/api/testing/generate-h2` | *(none)* | Returns the checkpoint rows stored in the local H2 database. |

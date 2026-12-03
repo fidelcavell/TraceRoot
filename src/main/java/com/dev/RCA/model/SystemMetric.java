@@ -7,13 +7,25 @@ import java.util.Map;
 @Data
 public class SystemMetric {
 
-    private double memoryAvailableInGB;
+    // Host / Infrastructure metrics (node-exporter)
+    private Double memoryAvailableInGB;
 
-    private double cpuTotalUsageInPercent;
+    private Double cpuTotalUsageInPercent;
 
-    private double networkTransmitterInKBps;
+    private Double networkTransmitterInKBps;
 
     private Map<String, Double> diskReadLatencyInMs;
 
     private Map<String, Double> diskWriteLatencyInMs;
+
+    // Application / JVM metrics (spring-boot /actuator/prometheus)
+    private Double appProcessCpuUsageInPercent;
+
+    private Double jvmHeapUsageInPercent;
+
+    private Double jvmHeapUsedInMB;
+
+    private Double jvmLiveThreads;
+
+    private Double httpServer5xxPerSec;
 }

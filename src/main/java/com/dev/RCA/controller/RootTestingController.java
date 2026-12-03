@@ -53,12 +53,7 @@ public class RootTestingController {
 
     @GetMapping("/generate-root-analyze-output")
     public ResponseEntity<?> generateRootAnalyze() throws Exception {
-        SystemMetric systemMetrics = new SystemMetric();
-        systemMetrics.setMemoryAvailableInGB(metricService.getMemoryAvailableMetrics());
-        systemMetrics.setCpuTotalUsageInPercent(metricService.getCpuUsageMetrics());
-        systemMetrics.setNetworkTransmitterInKBps(metricService.getNetworkTransmitterMetrics());
-        systemMetrics.setDiskReadLatencyInMs(metricService.getDiskReadLatencyMetrics());
-        systemMetrics.setDiskWriteLatencyInMs(metricService.getDiskWriteLatencyMetrics());
+        SystemMetric systemMetrics = metricService.collectSystemMetrics();
 
         List<Map<String, Object>> selectedLogs = logQueryService.getAllCriticalLogs(2);
         RootAnalyzeOutput rootAnalyzeOutput = rootAnalyzeService.generateRootAnalyze(selectedLogs, systemMetrics);
@@ -68,12 +63,7 @@ public class RootTestingController {
 
     @GetMapping("/generate-root-analyze-with-info")
     public ResponseEntity<?> generateRootAnalyzeWithInfo() throws Exception {
-        SystemMetric systemMetrics = new SystemMetric();
-        systemMetrics.setMemoryAvailableInGB(metricService.getMemoryAvailableMetrics());
-        systemMetrics.setCpuTotalUsageInPercent(metricService.getCpuUsageMetrics());
-        systemMetrics.setNetworkTransmitterInKBps(metricService.getNetworkTransmitterMetrics());
-        systemMetrics.setDiskReadLatencyInMs(metricService.getDiskReadLatencyMetrics());
-        systemMetrics.setDiskWriteLatencyInMs(metricService.getDiskWriteLatencyMetrics());
+        SystemMetric systemMetrics = metricService.collectSystemMetrics();
 
         List<Map<String, Object>> selectedLogs = logQueryService.getAllCriticalLogs(1);
         RootAnalyzeOutput rootAnalyzeOutput = rootAnalyzeService.generateRootAnalyze(selectedLogs, systemMetrics);
@@ -87,8 +77,13 @@ public class RootTestingController {
         systemMetrics.setMemoryAvailableInGB(0.2);
         systemMetrics.setCpuTotalUsageInPercent(99.0);
         systemMetrics.setNetworkTransmitterInKBps(10.0);
-        systemMetrics.setDiskReadLatencyInMs(Map.of("E:", 100.0, "D:", 100.0, "C:", 100.0));
-        systemMetrics.setDiskWriteLatencyInMs(Map.of("E:", 100.0, "D:", 100.0, "C:", 100.0));
+        systemMetrics.setDiskReadLatencyInMs(Map.of("sda", 100.0, "nvme0n1", 100.0));
+        systemMetrics.setDiskWriteLatencyInMs(Map.of("sda", 100.0, "nvme0n1", 100.0));
+        systemMetrics.setAppProcessCpuUsageInPercent(95.0);
+        systemMetrics.setJvmHeapUsageInPercent(98.5);
+        systemMetrics.setJvmHeapUsedInMB(504.0);
+        systemMetrics.setJvmLiveThreads(250.0);
+        systemMetrics.setHttpServer5xxPerSec(12.5);
 
         List<Map<String, Object>> selectedLogs = logQueryService.getAllCriticalLogs(2);
         RootAnalyzeOutput rootAnalyzeOutput = rootAnalyzeService.generateRootAnalyze(selectedLogs, systemMetrics);
@@ -121,19 +116,20 @@ public class RootTestingController {
 
     @GetMapping("/instant-metrics")
     public ResponseEntity<?> getInstantMetricsUsage(@RequestParam String promQl) {
-        return ResponseEntity.ok(prometheusClient.instantQuery(promQl));
+        return ResponseEntity.ok(prometheusClient.instantQuery(promQl).block());
     }
 
     @GetMapping("/get-metrics")
-    public ResponseEntity<?> getMetrics() {
-        SystemMetric systemMetrics = new SystemMetric();
-        systemMetrics.setMemoryAvailableInGB(metricService.getMemoryAvailableMetrics());
-        systemMetrics.setCpuTotalUsageInPercent(metricService.getCpuUsageMetrics());
-        systemMetrics.setNetworkTransmitterInKBps(metricService.getNetworkTransmitterMetrics());
-        systemMetrics.setDiskReadLatencyInMs(metricService.getDiskReadLatencyMetrics());
-        systemMetrics.setDiskWriteLatencyInMs(metricService.getDiskWriteLatencyMetrics());
-
-        return ResponseEntity.ok(systemMetrics);
+    public ResponseEntity<?> getMetrics(
+            @RequestParam(required = false) Long from,
+            @RequestParam(required = false) Long to
+    ) {
+        if (from != null && to != null) {
+            return ResponseEntity.ok(
+                    metricService.collectSystemMetrics(Instant.ofEpochMilli(from), Instant.ofEpochMilli(to))
+            );
+        }
+        return ResponseEntity.ok(metricService.collectSystemMetrics());
     }
 
     @GetMapping("/read-local-logs")
@@ -143,12 +139,7 @@ public class RootTestingController {
 
     @GetMapping("/generate-rca-with-local-logs")
     public ResponseEntity<?> generateRcaWithLocalLogs(@RequestParam(required = false, defaultValue = "6 hours") String durationOption) throws Exception {
-        SystemMetric systemMetrics = new SystemMetric();
-        systemMetrics.setMemoryAvailableInGB(metricService.getMemoryAvailableMetrics());
-        systemMetrics.setCpuTotalUsageInPercent(metricService.getCpuUsageMetrics());
-        systemMetrics.setNetworkTransmitterInKBps(metricService.getNetworkTransmitterMetrics());
-        systemMetrics.setDiskReadLatencyInMs(metricService.getDiskReadLatencyMetrics());
-        systemMetrics.setDiskWriteLatencyInMs(metricService.getDiskWriteLatencyMetrics());
+        SystemMetric systemMetrics = metricService.collectSystemMetrics();
 
         List<Map<String, Object>> result = logReaderService.readLocalLogs(durationOption);
         RootAnalyzeOutput rootAnalyzeOutput = rootAnalyzeService.generateRootAnalyze(result, systemMetrics);

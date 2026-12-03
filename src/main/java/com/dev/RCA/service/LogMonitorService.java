@@ -53,12 +53,7 @@ public class LogMonitorService {
 
         // as Threshold, if log with ERROR or WARN are more than equal 5, do generate Root Analyze based on those new log.
         if (count >= 5) {
-            SystemMetric systemMetrics = new SystemMetric();
-            systemMetrics.setMemoryAvailableInGB(metricService.getMemoryAvailableMetrics());
-            systemMetrics.setCpuTotalUsageInPercent(metricService.getCpuUsageMetrics());
-            systemMetrics.setNetworkTransmitterInKBps(metricService.getNetworkTransmitterMetrics());
-            systemMetrics.setDiskReadLatencyInMs(metricService.getDiskReadLatencyMetrics());
-            systemMetrics.setDiskWriteLatencyInMs(metricService.getDiskWriteLatencyMetrics());
+            SystemMetric systemMetrics = metricService.collectSystemMetrics();
 
             List<Map<String, Object>> selectedLogs = logQueryService.getNewCriticalLogs(storedLastRcaTriggered, 2);
 

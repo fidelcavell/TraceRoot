@@ -31,12 +31,7 @@ public class RootAnalyzeController {
         Instant fromTimestamp = Instant.ofEpochMilli(from);
         Instant toTimeStamp = Instant.ofEpochMilli(to);
 
-        SystemMetric systemMetrics = new SystemMetric();
-        systemMetrics.setMemoryAvailableInGB(metricService.getMemoryAvailableMetrics());
-        systemMetrics.setCpuTotalUsageInPercent(metricService.getCpuUsageMetrics());
-        systemMetrics.setNetworkTransmitterInKBps(metricService.getNetworkTransmitterMetrics());
-        systemMetrics.setDiskReadLatencyInMs(metricService.getDiskReadLatencyMetrics());
-        systemMetrics.setDiskWriteLatencyInMs(metricService.getDiskWriteLatencyMetrics());
+        SystemMetric systemMetrics = metricService.collectSystemMetrics(fromTimestamp, toTimeStamp);
 
         // Get Critical log in given timeframe
         List<Map<String, Object>> selectedLogs = logQueryService.getCriticalLogsWithTimeFrame(fromTimestamp, toTimeStamp, 2);
